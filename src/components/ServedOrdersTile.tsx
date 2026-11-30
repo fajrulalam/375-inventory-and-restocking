@@ -123,7 +123,13 @@ const formatFriendlyTime = (minutes: number): string => {
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 };
 
-const OptionPills = ({ options }: { options: SelectedOption[] }) => {
+const OptionPills = ({
+  options,
+  quantity,
+}: {
+  options: SelectedOption[];
+  quantity: number;
+}) => {
   if (!options || options.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1 mt-1.5">
@@ -133,6 +139,15 @@ const OptionPills = ({ options }: { options: SelectedOption[] }) => {
           className="px-1.5 py-0.5 text-[10px] font-medium bg-gray-100 text-gray-600 rounded-md border border-gray-200"
         >
           {opt.optionName}
+          {opt.priceAdjustment > 0 && (
+            <>
+              {" "}
+              <span className="whitespace-nowrap font-semibold tabular-nums text-gray-700">
+                +{formatCurrency(opt.priceAdjustment)}
+                {quantity > 1 && " each"}
+              </span>
+            </>
+          )}
         </span>
       ))}
     </div>
@@ -359,7 +374,10 @@ const ServedOrdersTile = ({
                               <QuantityBadge>&times;{item.quantity}</QuantityBadge>
                             </div>
                           </div>
-                          <OptionPills options={item.selectedOptions || []} />
+                          <OptionPills
+                            options={item.selectedOptions || []}
+                            quantity={item.quantity}
+                          />
                           {item.customerNote && (
                             <div className="text-[11px] text-gray-500 italic mt-1 flex items-start gap-1">
                               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 mt-0.5 shrink-0 text-gray-400">
@@ -534,7 +552,10 @@ const ServedOrdersTile = ({
                                   </span>
                                 </div>
                               </div>
-                              <OptionPills options={renderItem.selectedOptions || []} />
+                              <OptionPills
+                                options={renderItem.selectedOptions || []}
+                                quantity={quantity}
+                              />
                               {renderItem.customerNote && (
                                 <div className={`text-[11px] italic mt-1 flex items-start gap-1 transition-all duration-150 ${
                                   isCompleted 
