@@ -24,7 +24,7 @@ export interface HourlyDataItem {
   revenue: number; // Sum of order revenues
   pendingRevenue?: number; // Sum of pending order revenues
   customerCount: number; // Count of unique customers
-  pendingCustomerCount?: number; // Count of unique customers with pending orders
+  pendingCustomerCount: number; // Count of pending customer orders after deduplication
   items?: number; // Alias for total
   pendingItems?: number; // Alias for pendingTotal
   isCurrent: boolean; // If this is the current hour
@@ -37,6 +37,7 @@ interface HourlyAggregate {
   revenue: number;
   pendingRevenue: number;
   customerNumbers: Set<string>;
+  pendingCustomerCount: number;
 }
 
 // Interface for a selected option on an order item
@@ -144,6 +145,7 @@ const initializeHourlyAggregates = () => {
       revenue: 0,
       pendingRevenue: 0,
       customerNumbers: new Set(),
+      pendingCustomerCount: 0,
     };
   }
   return hourlyAggregates;
@@ -288,6 +290,7 @@ const processPendingOrdersData = (
       // Only count items from 8AM to 5PM
       if (hour >= 8 && hour < 17) {
         const hourKey = `${hour}:00-${hour + 1}:00`;
+        hourlyAggregates[hourKey].pendingCustomerCount += 1;
 
         // Aggregate items and revenue
         let hasProcessedItemsRevenue = false;
@@ -357,6 +360,7 @@ const convertToHourlyDataItems = (
       revenue: hourlyAggregates[hourKey].revenue,
       pendingRevenue: hourlyAggregates[hourKey].pendingRevenue,
       customerCount: hourlyAggregates[hourKey].customerNumbers.size,
+      pendingCustomerCount: hourlyAggregates[hourKey].pendingCustomerCount,
       isCurrent: parseInt(hourKey.split(":")[0]) === currentHour,
     })
   );
@@ -683,10 +687,7 @@ export const calculateHistogramStatistics = (
       // For revenue, sum served revenue and pending revenue
       return Math.max(max, item.revenue + (item.pendingRevenue || 0));
     } else if (dataField === "customerCount") {
-      // For customer count, we can factor in pending customers
-      // Using a simple approximation (each pending order = 1 customer)
-      const pendingCustomers = item.pendingTotal > 0 ? 1 : 0;
-      return Math.max(max, item.customerCount + pendingCustomers);
+      return Math.max(max, item.customerCount + item.pendingCustomerCount);
     }
     return Math.max(max, item[dataField]);
   }, 0);

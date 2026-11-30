@@ -84,8 +84,7 @@ const HourlyHistogram = ({
         totalValue: item.revenue + (item.pendingRevenue || 0)
       };
     } else if (dataType === 'customerCount') {
-      // For customer count, estimate pending customers (1 per pending item, max 1)
-      const pendingCustomers = item.pendingTotal > 0 ? 1 : 0;
+      const pendingCustomers = item.pendingCustomerCount;
       return {
         baseValue: item.customerCount,
         stackValue: pendingCustomers,
