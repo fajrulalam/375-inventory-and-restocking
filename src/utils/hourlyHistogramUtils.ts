@@ -156,7 +156,7 @@ const initializeHourlyAggregates = () => {
  * Prioritizes sourceStatusDocumentId combined with waktuPesan to prevent duplicate records
  * from multiple devices or retries, while ensuring uniqueness across different days/times.
  */
-const getOrderDedupeKey = (docId: string, data: DocumentData): string => {
+export const getOrderDedupeKey = (docId: string, data: DocumentData): string => {
   const waktuPesanStr =
     typeof data.waktuPesan === "string"
       ? data.waktuPesan

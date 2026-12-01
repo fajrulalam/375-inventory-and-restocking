@@ -30,6 +30,15 @@ const navItems = [
     ),
   },
   {
+    label: "Customer Analytics",
+    href: "/customer-analytics",
+    icon: (
+      <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="w-5 h-5">
+        <path d="M10 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm-6 6a6 6 0 0 1 12 0c0 .55-.45 1-1 1H5a1 1 0 0 1-1-1ZM4.75 10a2.75 2.75 0 1 0-1.12 2.18A7.5 7.5 0 0 1 4.75 10Zm10.5 0a2.75 2.75 0 1 1 1.12 2.18A7.5 7.5 0 0 0 15.25 10Z" />
+      </svg>
+    ),
+  },
+  {
     label: "Cashflow",
     href: "/cashflow",
     icon: (

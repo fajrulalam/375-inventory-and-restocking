@@ -20,6 +20,15 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Customer Analytics profiles
+
+Profile breakdowns use the existing POS admin permissions. Set
+`CUSTOMER_ANALYTICS_AFFILIATIONS=true` to include verified enrollment years
+from EduUnipdu and work units from Internal BAK. The server needs read access
+to those Firestore databases through Application Default Credentials, or
+through a server-only `CUSTOMER_ANALYTICS_GOOGLE_CREDENTIALS` JSON credential.
+Testing mode reads only testing member profiles.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:
