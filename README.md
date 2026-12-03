@@ -43,3 +43,9 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Gaji Mingguan
+
+Publish the payroll Firestore rules from the sibling 375POS repository before releasing the dashboard. In the shared Firebase project, create a document at `PayrollOwners/{uid}` with `enabled: true` for each approved business owner's dedicated Firebase Authentication account. Change `enabled` to `false` to revoke payroll access. Both payroll data modes use this owner list.
+
+The production workflow starts with the 30 November 2026 workweek, due on 7 December. Use testing mode with synthetic attendance and POS sales when verifying a payout. The paid week stores individual details, and the Cashflow expense records the aggregate.

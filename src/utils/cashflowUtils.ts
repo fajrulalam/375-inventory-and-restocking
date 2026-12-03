@@ -5,6 +5,7 @@ import {
   where,
   getDocs,
   doc,
+  documentId,
   getDoc,
   setDoc,
   addDoc,
@@ -16,77 +17,31 @@ import {
   limit,
   Timestamp,
 } from "firebase/firestore";
-import { getCollectionPath } from "./testingMode";
+import { getCollectionPath, isTestingModeEnabled } from "./testingMode";
+import { jakartaDateKey, jakartaMidnight, offsetMonth } from "./jakartaDates";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
+import {
+  buildCashflowRows,
+  cashflowClosingsByDate,
+  formatDayLabel,
+  type AccountType,
+  type CashflowRow,
+  type DailyFinancialReportData,
+  type ExpenseData,
+  type OpeningBalance,
+} from "./cashflowLedger";
 
-export type AccountType = "cash" | "qris" | "online";
-
-export interface CashflowRow {
-  date: string;
-  rawDate: string;
-  description: string;
-  cashAmount: number;
-  cashBalance: number;
-  qrisAmount: number;
-  qrisBalance: number;
-  onlineAmount: number;
-  onlineBalance: number;
-  rowType: "opening" | "sales" | "discrepancy" | "expense" | "adjustment" | "closing";
-  sourceAccount?: AccountType;
-  expenseTimestamp?: Date;
-  addedFromDashboardWeb?: boolean;
-  isDiscrepancyConfirmed?: boolean;
-  expenseId?: string;
-  expenseAmount?: number;
-}
-
-export interface OpeningBalance {
-  openingCash: number;
-  openingQris: number;
-  openingOnline: number;
-}
-
-export interface DailyFinancialReportData {
-  date: string;
-  month: string;
-  systemSalesCash: number;
-  systemSalesQris: number;
-  systemSalesOnline: number;
-  actualCash: number;
-  actualQris: number;
-  actualOnline: number;
-  discrepancyCash: number;
-  discrepancyQris: number;
-  discrepancyOnline: number;
-  closingCash: number;
-  closingQris: number;
-  closingOnline: number;
-  isDiscrepancyConfirmed?: boolean;
-  anchorCash?: number;
-  anchorQris?: number;
-  anchorOnline?: number;
-}
-
-export interface ExpenseData {
-  id: string;
-  amount: number;
-  sourceAccount: string;
-  category: string;
-  timestamp: Date;
-  addedFromDashboardWeb?: boolean;
-}
+export { buildCashflowRows, formatDayLabel };
+export type { AccountType, CashflowRow, DailyFinancialReportData, ExpenseData, OpeningBalance };
 
 // ---------------------------------------------------------------------------
 // Firestore Queries
 // ---------------------------------------------------------------------------
 
-export async function fetchAvailableMonths(db: Firestore): Promise<string[]> {
-  const ref = collection(db, getCollectionPath("MonthlyFinancialReport"));
+export async function fetchAvailableMonths(db: Firestore, testing = isTestingModeEnabled()): Promise<string[]> {
+  const ref = collection(db, getCollectionPath("MonthlyFinancialReport", testing));
   const snapshot = await getDocs(ref);
   const months: string[] = [];
   snapshot.forEach((d) => months.push(d.id));
@@ -120,9 +75,10 @@ export function formatMonthLabel(monthId: string): string {
 
 export async function fetchDailyFinancialReportsForMonth(
   db: Firestore,
-  monthId: string
+  monthId: string,
+  testing = isTestingModeEnabled()
 ): Promise<DailyFinancialReportData[]> {
-  const ref = collection(db, getCollectionPath("DailyFinancialReport"));
+  const ref = collection(db, getCollectionPath("DailyFinancialReport", testing));
   const q = query(ref, where("month", "==", monthId), orderBy("date", "asc"));
   const snapshot = await getDocs(q);
 
@@ -155,21 +111,13 @@ export async function fetchDailyFinancialReportsForMonth(
 
 export async function fetchExpensesForMonth(
   db: Firestore,
-  monthId: string
+  monthId: string,
+  testing = isTestingModeEnabled()
 ): Promise<ExpenseData[]> {
-  const [yearStr, monthStr] = monthId.split("-");
-  const year = parseInt(yearStr);
-  const monthIdx = parseInt(monthStr) - 1;
+  const startUTC = jakartaMidnight(`${monthId}-01`);
+  const endUTC = jakartaMidnight(`${offsetMonth(monthId, 1)}-01`);
 
-  // Jakarta midnight boundaries converted to UTC (Jakarta = UTC+7)
-  const startUTC = new Date(
-    Date.UTC(year, monthIdx, 1) - 7 * 3600 * 1000
-  );
-  const endUTC = new Date(
-    Date.UTC(year, monthIdx + 1, 1) - 7 * 3600 * 1000
-  );
-
-  const ref = collection(db, getCollectionPath("Expenses"));
+  const ref = collection(db, getCollectionPath("Expenses", testing));
   const q = query(
     ref,
     where("timestamp", ">=", Timestamp.fromDate(startUTC)),
@@ -188,61 +136,70 @@ export async function fetchExpensesForMonth(
       category: data.category ?? "Unknown",
       timestamp: data.timestamp?.toDate() ?? new Date(),
       addedFromDashboardWeb: data.addedFromDashboardWeb ?? false,
+      payrollWeekStart: typeof data.payrollWeekStart === "string" ? data.payrollWeekStart : undefined,
     });
   });
   return results;
 }
 
+async function fetchExplicitOpening(db: Firestore, monthId: string, testing: boolean) {
+  const snapshot = await getDoc(doc(db, getCollectionPath("CashflowSettings", testing), monthId));
+  if (!snapshot.exists()) return null;
+  const data = snapshot.data();
+  return {
+    openingCash: data.openingCash ?? 0,
+    openingQris: data.openingQris ?? 0,
+    openingOnline: data.openingOnline ?? 0,
+  } satisfies OpeningBalance;
+}
+
+async function fetchPreviousReportOpening(db: Firestore, monthId: string, testing: boolean) {
+  const reports = collection(db, getCollectionPath("DailyFinancialReport", testing));
+  const snapshot = await getDocs(query(
+    reports, where("month", "==", offsetMonth(monthId, -1)), orderBy("date", "desc"), limit(1),
+  ));
+  const data = snapshot.docs[0]?.data();
+  return {
+    openingCash: data?.closingCash ?? 0,
+    openingQris: data?.closingQris ?? 0,
+    openingOnline: data?.closingOnline ?? 0,
+  } satisfies OpeningBalance;
+}
+
 export async function fetchOpeningBalance(
-  db: Firestore,
-  monthId: string
+  db: Firestore, monthId: string, testing = isTestingModeEnabled(),
 ): Promise<OpeningBalance> {
-  // 1. Check explicit override in CashflowSettings
-  const settingsRef = doc(
-    db,
-    getCollectionPath("CashflowSettings"),
-    monthId
-  );
-  const settingsSnap = await getDoc(settingsRef);
+  const explicit = await fetchExplicitOpening(db, monthId, testing);
+  if (explicit) return explicit;
 
-  if (settingsSnap.exists()) {
-    const data = settingsSnap.data();
-    return {
-      openingCash: data.openingCash ?? 0,
-      openingQris: data.openingQris ?? 0,
-      openingOnline: data.openingOnline ?? 0,
-    };
+  const expenses = collection(db, getCollectionPath("Expenses", testing));
+  const [baseline, payroll] = await Promise.all([
+    fetchPreviousReportOpening(db, monthId, testing),
+    getDocs(query(expenses, where(documentId(), ">=", "payroll-"), where(documentId(), "<", "payroll."), limit(1))),
+  ]);
+  const firstExpense = payroll.docs[0]?.data().timestamp?.toDate();
+  if (!firstExpense) return baseline;
+
+  // Payroll can fall on a date with no closing report, including the last day of a month.
+  // Rebuild the cash carry from the ledger so opening balances include those outflows.
+  const periods: string[] = [];
+  const firstMonth = jakartaDateKey(firstExpense).slice(0, 7);
+  for (let month = firstMonth; month < monthId; month = offsetMonth(month, 1)) periods.push(month);
+  if (!periods.length) return baseline;
+
+  const carried = await fetchPreviousReportOpening(db, firstMonth, testing);
+  for (const month of periods) {
+    const [opening, reports, monthExpenses] = await Promise.all([
+      fetchExplicitOpening(db, month, testing),
+      fetchDailyFinancialReportsForMonth(db, month, testing),
+      fetchExpensesForMonth(db, month, testing),
+    ]);
+    const rows = buildCashflowRows(reports, monthExpenses, {
+      ...carried, openingCash: opening?.openingCash ?? carried.openingCash,
+    });
+    carried.openingCash = rows[rows.length - 1].cashBalance;
   }
-
-  // 2. Fall back to previous month's last day closing
-  const [yearStr, monthStr] = monthId.split("-");
-  let prevYear = parseInt(yearStr);
-  let prevMonth = parseInt(monthStr) - 1;
-  if (prevMonth === 0) {
-    prevMonth = 12;
-    prevYear -= 1;
-  }
-  const prevMonthId = `${prevYear}-${String(prevMonth).padStart(2, "0")}`;
-
-  const prevRef = collection(db, getCollectionPath("DailyFinancialReport"));
-  const prevQ = query(
-    prevRef,
-    where("month", "==", prevMonthId),
-    orderBy("date", "desc"),
-    limit(1)
-  );
-  const prevSnap = await getDocs(prevQ);
-
-  if (!prevSnap.empty) {
-    const data = prevSnap.docs[0].data();
-    return {
-      openingCash: data.closingCash ?? 0,
-      openingQris: data.closingQris ?? 0,
-      openingOnline: data.closingOnline ?? 0,
-    };
-  }
-
-  return { openingCash: 0, openingQris: 0, openingOnline: 0 };
+  return { ...baseline, openingCash: carried.openingCash };
 }
 
 export async function saveOpeningBalance(
@@ -272,74 +229,28 @@ export async function syncDailyFinancialReportsWithOpeningBalance(
   monthId: string,
   opening: OpeningBalance
 ): Promise<void> {
-  const reports = await fetchDailyFinancialReportsForMonth(db, monthId);
-  if (reports.length === 0) return;
-  const expenses = await fetchExpensesForMonth(db, monthId);
-
-  let cashBal = opening.openingCash;
-  let qrisBal = opening.openingQris;
-  let onlineBal = opening.openingOnline;
-
-  // Group expenses by Jakarta date
-  const expByDate: Record<string, ExpenseData[]> = {};
-  for (const e of expenses) {
-    const jkt = new Date(
-      e.timestamp.toLocaleString("en-US", { timeZone: "Asia/Jakarta" })
-    );
-    const y = jkt.getFullYear();
-    const m = String(jkt.getMonth() + 1).padStart(2, "0");
-    const d = String(jkt.getDate()).padStart(2, "0");
-    const key = `${y}-${m}-${d}`;
-    (expByDate[key] ??= []).push(e);
-  }
-
+  const testing = isTestingModeEnabled();
+  const [reports, expenses] = await Promise.all([
+    fetchDailyFinancialReportsForMonth(db, monthId, testing),
+    fetchExpensesForMonth(db, monthId, testing),
+  ]);
+  const closings = cashflowClosingsByDate(buildCashflowRows(reports, expenses, opening));
   const batch = writeBatch(db);
-  const dailyRef = collection(db, getCollectionPath("DailyFinancialReport"));
-
-  // Sort transactions by date to ensure correct accumulation
-  const sortedTxns = [...reports].sort((a, b) => a.date.localeCompare(b.date));
-
-  for (const txn of sortedTxns) {
-    const dateStr = txn.date;
-    const dayExp = expByDate[dateStr] ?? [];
-
-    // 1. Add Sales (using system sales directly from the report)
-    const sCash = txn.systemSalesCash;
-    const sOnline = txn.systemSalesOnline;
-    const sQris = txn.systemSalesQris;
-
-    cashBal += sCash;
-    qrisBal += sQris;
-    onlineBal += sOnline;
-
-    // 2. Add Discrepancies
-    cashBal += txn.discrepancyCash ?? 0;
-    qrisBal += txn.discrepancyQris ?? 0;
-    onlineBal += txn.discrepancyOnline ?? 0;
-
-    // 3. Apply Anchors (if any)
-    if (txn.anchorCash !== undefined) cashBal = txn.anchorCash;
-    if (txn.anchorQris !== undefined) qrisBal = txn.anchorQris;
-    if (txn.anchorOnline !== undefined) onlineBal = txn.anchorOnline;
-
-    // 4. Subtract Expenses
-    for (const exp of dayExp) {
-      const acct = normalizeAccount(exp.sourceAccount);
-      if (acct === "cash") cashBal -= exp.amount;
-      if (acct === "qris") qrisBal -= exp.amount;
-      if (acct === "online") onlineBal -= exp.amount;
-    }
-
-    // 5. Update the document with the new closing values
-    const docRef = doc(dailyRef, dateStr);
-    batch.update(docRef, {
-      closingCash: cashBal,
-      closingQris: qrisBal,
-      closingOnline: onlineBal,
+  const dailyRef = collection(db, getCollectionPath("DailyFinancialReport", testing));
+  let changed = false;
+  for (const report of reports) {
+    const closing = closings.get(report.date);
+    if (!closing || (closing.cashBalance === report.closingCash
+      && closing.qrisBalance === report.closingQris
+      && closing.onlineBalance === report.closingOnline)) continue;
+    batch.update(doc(dailyRef, report.date), {
+      closingCash: closing.cashBalance,
+      closingQris: closing.qrisBalance,
+      closingOnline: closing.onlineBalance,
     });
+    changed = true;
   }
-
-  await batch.commit();
+  if (changed) await batch.commit();
 }
 
 export function createJakartaTimestamp(
@@ -600,204 +511,6 @@ export async function fetchMonthsWithUnconfirmedDiscrepancies(
   });
 
   return months;
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function expenseDateKey(expense: ExpenseData): string {
-  const jkt = new Date(
-    expense.timestamp.toLocaleString("en-US", { timeZone: "Asia/Jakarta" })
-  );
-  const y = jkt.getFullYear();
-  const m = String(jkt.getMonth() + 1).padStart(2, "0");
-  const d = String(jkt.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function normalizeAccount(source: string): AccountType {
-  const s = source.toLowerCase();
-  if (s === "cash") return "cash";
-  if (s === "qris") return "qris";
-  if (s === "online") return "online";
-  return "cash";
-}
-
-export function formatDayLabel(dateStr: string): string {
-  const [yyyy, mm, dd] = dateStr.split("-");
-  return `${parseInt(dd)}/${parseInt(mm)}/${yyyy}`;
-}
-
-// ---------------------------------------------------------------------------
-// Row Builder
-// ---------------------------------------------------------------------------
-
-export function buildCashflowRows(
-  reports: DailyFinancialReportData[],
-  expenses: ExpenseData[],
-  opening: OpeningBalance
-): CashflowRow[] {
-  const rows: CashflowRow[] = [];
-
-  let cashBal = opening.openingCash;
-  let qrisBal = opening.openingQris;
-  let onlineBal = opening.openingOnline;
-
-  // Opening Balance
-  rows.push({
-    date: "",
-    rawDate: "",
-    description: "Opening Balance",
-    cashAmount: 0,
-    cashBalance: cashBal,
-    qrisAmount: 0,
-    qrisBalance: qrisBal,
-    onlineAmount: 0,
-    onlineBalance: onlineBal,
-    rowType: "opening",
-  });
-
-  // Group expenses by Jakarta date
-  const expByDate: Record<string, ExpenseData[]> = {};
-  for (const e of expenses) {
-    const key = expenseDateKey(e);
-    (expByDate[key] ??= []).push(e);
-  }
-
-  // Collect all unique dates
-  const allDates = new Set<string>();
-  for (const t of reports) allDates.add(t.date);
-  for (const k of Object.keys(expByDate)) allDates.add(k);
-  const sorted = Array.from(allDates).sort();
-
-  for (const dateStr of sorted) {
-    const txn = reports.find((t) => t.date === dateStr);
-    const dayExp = expByDate[dateStr] ?? [];
-    let rowCount = 0;
-
-    if (txn) {
-      // Sales — always use system-recorded totals directly from the report.
-      const sCash = txn.systemSalesCash;
-      const sOnline = txn.systemSalesOnline;
-      const sQris = txn.systemSalesQris;
-
-      cashBal += sCash;
-      qrisBal += sQris;
-      onlineBal += sOnline;
-
-      rows.push({
-        date: rowCount === 0 ? formatDayLabel(dateStr) : "",
-        rawDate: dateStr,
-        description: "Sales",
-        cashAmount: sCash,
-        cashBalance: cashBal,
-        qrisAmount: sQris,
-        qrisBalance: qrisBal,
-        onlineAmount: sOnline,
-        onlineBalance: onlineBal,
-        rowType: "sales",
-      });
-      rowCount++;
-
-      // Discrepancy — read from stored fields
-      const dCash = txn.discrepancyCash ?? 0;
-      const dQris = txn.discrepancyQris ?? 0;
-      const dOnline = txn.discrepancyOnline ?? 0;
-
-      if (dCash !== 0 || dOnline !== 0 || dQris !== 0) {
-        cashBal += dCash;
-        qrisBal += dQris;
-        onlineBal += dOnline;
-
-        rows.push({
-          date: rowCount === 0 ? formatDayLabel(dateStr) : "",
-          rawDate: dateStr,
-          description: "Discrepancy",
-          cashAmount: dCash,
-          cashBalance: cashBal,
-          qrisAmount: dQris,
-          qrisBalance: qrisBal,
-          onlineAmount: dOnline,
-          onlineBalance: onlineBal,
-          rowType: "discrepancy",
-          isDiscrepancyConfirmed: txn.isDiscrepancyConfirmed,
-        });
-        rowCount++;
-      }
-
-      // Anchor adjustment — per-account, dynamically computed against running balance
-      const hasAnchor = txn.anchorCash !== undefined || txn.anchorQris !== undefined || txn.anchorOnline !== undefined;
-      if (hasAnchor) {
-        const adjCash = txn.anchorCash !== undefined ? txn.anchorCash - cashBal : 0;
-        const adjQris = txn.anchorQris !== undefined ? txn.anchorQris - qrisBal : 0;
-        const adjOnline = txn.anchorOnline !== undefined ? txn.anchorOnline - onlineBal : 0;
-
-        if (txn.anchorCash !== undefined) cashBal = txn.anchorCash;
-        if (txn.anchorQris !== undefined) qrisBal = txn.anchorQris;
-        if (txn.anchorOnline !== undefined) onlineBal = txn.anchorOnline;
-
-        rows.push({
-          date: rowCount === 0 ? formatDayLabel(dateStr) : "",
-          rawDate: dateStr,
-          description: "Adjustment",
-          cashAmount: adjCash,
-          cashBalance: cashBal,
-          qrisAmount: adjQris,
-          qrisBalance: qrisBal,
-          onlineAmount: adjOnline,
-          onlineBalance: onlineBal,
-          rowType: "adjustment",
-        });
-        rowCount++;
-      }
-    }
-
-    // Individual expense rows
-    for (const exp of dayExp) {
-      const acct = normalizeAccount(exp.sourceAccount);
-      const neg = -exp.amount;
-
-      if (acct === "cash") cashBal += neg;
-      if (acct === "qris") qrisBal += neg;
-      if (acct === "online") onlineBal += neg;
-
-      rows.push({
-        date: rowCount === 0 ? formatDayLabel(dateStr) : "",
-        rawDate: dateStr,
-        description: exp.category,
-        cashAmount: acct === "cash" ? neg : 0,
-        cashBalance: cashBal,
-        qrisAmount: acct === "qris" ? neg : 0,
-        qrisBalance: qrisBal,
-        onlineAmount: acct === "online" ? neg : 0,
-        onlineBalance: onlineBal,
-        rowType: "expense",
-        sourceAccount: acct,
-        expenseTimestamp: exp.timestamp,
-        addedFromDashboardWeb: exp.addedFromDashboardWeb,
-        expenseId: exp.id,
-        expenseAmount: exp.amount,
-      });
-      rowCount++;
-    }
-  }
-
-  // Closing Balance
-  rows.push({
-    date: "",
-    rawDate: "",
-    description: "Closing Balance",
-    cashAmount: 0,
-    cashBalance: cashBal,
-    qrisAmount: 0,
-    qrisBalance: qrisBal,
-    onlineAmount: 0,
-    onlineBalance: onlineBal,
-    rowType: "closing",
-  });
-
-  return rows;
 }
 
 // ---------------------------------------------------------------------------

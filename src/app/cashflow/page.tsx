@@ -5,6 +5,9 @@ import { initializeApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
 import Image from "next/image";
 import Sidebar from "@/components/Sidebar";
+import WeeklyPayroll from "@/components/WeeklyPayroll";
+import { useAuth } from "@/contexts/AuthContext";
+import { requestPayroll } from "@/utils/payrollClient";
 import { firebaseConfig } from "@/config/firebase";
 import { useTestingMode } from "@/contexts/TestingModeContext";
 import {
@@ -929,7 +932,25 @@ function TableSkeleton() {
 // Page
 // ---------------------------------------------------------------------------
 export default function CashflowPage() {
-  const { isTestingMode, toggleTestingMode } = useTestingMode();
+  const { isTestingMode, isTestingModeReady, toggleTestingMode } = useTestingMode();
+  const { user } = useAuth();
+  const [payrollOwnerUid, setPayrollOwnerUid] = useState<string | null>(null);
+  const [payrollDialog, setPayrollDialog] = useState<{ weekStart?: string } | null>(null);
+  const cashflowLoad = useRef(0);
+  const payrollEnabled = !!user && payrollOwnerUid === user.uid;
+
+  useEffect(() => {
+    if (!user || !isTestingModeReady) return;
+    const controller = new AbortController();
+    requestPayroll(user, isTestingMode, { action: "access" }, controller.signal)
+      .then(({ allowed }) => {
+        if (!controller.signal.aborted) setPayrollOwnerUid(allowed ? user.uid : null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPayrollOwnerUid(null);
+      });
+    return () => controller.abort();
+  }, [user, isTestingMode, isTestingModeReady]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [months, setMonths] = useState<string[]>([]);
   const [selectedMonth, setSelectedMonth] = useState("");
@@ -986,7 +1007,7 @@ export default function CashflowPage() {
   useEffect(() => {
     let cancelled = false;
     setIsLoadingMonths(true);
-    fetchAvailableMonths(db).then((m) => {
+    fetchAvailableMonths(db, isTestingMode).then((m) => {
       if (cancelled) return;
       setMonths(m);
       if (m.length > 0 && !selectedMonth) setSelectedMonth(m[0]);
@@ -997,17 +1018,35 @@ export default function CashflowPage() {
 
   const loadData = useCallback(async () => {
     if (!selectedMonth) return;
+    const load = ++cashflowLoad.current;
     setIsLoading(true);
     try {
-      const [txns, expenses, opening] = await Promise.all([fetchDailyFinancialReportsForMonth(db, selectedMonth), fetchExpensesForMonth(db, selectedMonth), fetchOpeningBalance(db, selectedMonth)]);
+      const [txns, expenses, opening] = await Promise.all([
+        fetchDailyFinancialReportsForMonth(db, selectedMonth, isTestingMode),
+        fetchExpensesForMonth(db, selectedMonth, isTestingMode),
+        fetchOpeningBalance(db, selectedMonth, isTestingMode),
+      ]);
+      if (cashflowLoad.current !== load) return;
       setOpeningBalance(opening);
       setTxnData(txns);
       setAllRows(buildCashflowRows(txns, expenses, opening));
     } catch (err) { console.error("Failed to load cashflow data:", err); }
-    finally { setIsLoading(false); }
-  }, [selectedMonth]);
+    finally { if (cashflowLoad.current === load) setIsLoading(false); }
+  }, [selectedMonth, isTestingMode]);
 
-  useEffect(() => { loadData(); }, [loadData, isTestingMode]);
+  const invalidateCashflowLoad = useCallback(() => { cashflowLoad.current++; }, []);
+  useEffect(() => {
+    void loadData();
+    return invalidateCashflowLoad;
+  }, [invalidateCashflowLoad, loadData]);
+
+  function showPayrollExpense(paymentDate: string) {
+    const month = paymentDate.slice(0, 7);
+    setMonths((previous) => previous.includes(month) ? previous : [month, ...previous].sort().reverse());
+    setActiveAccount("cash");
+    if (selectedMonth === month) void loadData();
+    else setSelectedMonth(month);
+  }
 
   const displayRows = activeAccount ? filterRowsByAccount(allRows, activeAccount) : allRows;
   const closingRow = allRows.find((r) => r.rowType === "closing");
@@ -1185,7 +1224,7 @@ export default function CashflowPage() {
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
         {/* Header */}
-        <header className="flex items-center justify-between mb-8">
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button onClick={() => setSidebarOpen(true)} className="p-2 rounded-xl text-gray-500 hover:bg-white hover:text-gray-900 hover:shadow-sm transition-all duration-150"><HamburgerIcon /></button>
             <Image src="/assets/375_logo.png" alt="375 Logo" width={32} height={32} />
@@ -1194,7 +1233,13 @@ export default function CashflowPage() {
               <p className="text-sm text-gray-400">{monthLabel}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {payrollEnabled && (
+              <button type="button" onClick={() => setPayrollDialog({})}
+                className="rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50">
+                Gaji Mingguan
+              </button>
+            )}
             <button onClick={toggleTestingMode} className={`p-2.5 rounded-xl border transition-all duration-200 ${isTestingMode ? "bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300 ring-offset-1 shadow-sm" : "text-gray-400 bg-white border-gray-100 hover:text-gray-600 hover:border-gray-200 shadow-sm"}`} title={isTestingMode ? "Testing mode ON" : "Testing mode OFF"}>
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-5 h-5"><path fillRule="evenodd" d="M8.5 3.528v4.644c0 .729-.29 1.428-.805 1.944l-1.217 1.216a8.75 8.75 0 013.55.621l.502.164a12.826 12.826 0 003.78.596 8.65 8.65 0 01-6.373-.1l-.331-.125a6.75 6.75 0 00-2.94-.423L2.785 14.07c-.163.163-.163.427 0 .59l2.424 2.424c.164.164.428.164.591 0l3.072-3.072a2.75 2.75 0 011.944-.806h4.644A2.5 2.5 0 0018 10.75V9.5a2 2 0 00-2-2h-3.172a2 2 0 01-1.414-.586L8.5 3.528z" clipRule="evenodd" /></svg>
             </button>
@@ -1258,6 +1303,8 @@ export default function CashflowPage() {
                     const isClosing = row.rowType === "closing";
                     const isHL = isOpening || isClosing;
                     const isExpense = row.rowType === "expense";
+                    const isPayroll = isExpense && Boolean(row.payrollWeekStart);
+                    const editableExpense = isExpense && !isPayroll;
                     const isSales = row.rowType === "sales";
                     const isDisc = row.rowType === "discrepancy";
                     const isAdjustment = row.rowType === "adjustment";
@@ -1279,7 +1326,7 @@ export default function CashflowPage() {
 
                     const descStyle = isHL
                       ? "font-bold text-gray-900"
-                      : isExpense
+                      : editableExpense
                       ? "font-semibold text-gray-800 cursor-pointer hover:text-indigo-600 transition-colors"
                       : "font-semibold text-gray-800";
 
@@ -1305,22 +1352,27 @@ export default function CashflowPage() {
                               setHoveredAdjIdx(null);
                             }}
                           >
-                            <span
-                              className={`text-sm ${descStyle}`}
-                              onClick={() => {
-                                if (isExpense) {
-                                  setHoveredExpenseIdx(null);
-                                  setEditingExpense(row);
-                                }
-                              }}
-                            >
-                              {row.description}
-                            </span>
+                            {isPayroll && payrollEnabled ? (
+                              <button type="button" className="text-sm font-semibold text-gray-800 hover:text-indigo-600"
+                                onClick={() => setPayrollDialog({ weekStart: row.payrollWeekStart })}>
+                                {row.description}
+                              </button>
+                            ) : (
+                              <span className={`text-sm ${descStyle}`}
+                                onClick={() => {
+                                  if (editableExpense) {
+                                    setHoveredExpenseIdx(null);
+                                    setEditingExpense(row);
+                                  }
+                                }}>
+                                {row.description}
+                              </span>
+                            )}
                             {isDisc && !row.isDiscrepancyConfirmed && (
                               <span className="ml-2 inline-block w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                             )}
                             {isOpening && <button onClick={() => setShowBalanceModal(true)} className="ml-2 p-1 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors" title="Edit opening balance"><PencilIcon /></button>}
-                            {isExpense && (
+                            {editableExpense && (
                               <button
                                 onClick={() => {
                                   setHoveredExpenseIdx(null);
@@ -1395,6 +1447,15 @@ export default function CashflowPage() {
         </div>
       </div>
 
+      {payrollDialog && payrollEnabled && user && (
+        <WeeklyPayroll
+          user={user}
+          testing={isTestingMode}
+          initialWeek={payrollDialog.weekStart}
+          onClose={() => setPayrollDialog(null)}
+          onShowExpense={showPayrollExpense}
+        />
+      )}
       {showBalanceModal && <OpeningBalanceModal balance={openingBalance} onSave={handleSaveBalance} onClose={() => setShowBalanceModal(false)} />}
       {showExpenseModal && (
         <AddExpenseModal

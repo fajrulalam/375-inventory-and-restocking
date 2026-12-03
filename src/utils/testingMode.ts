@@ -18,8 +18,8 @@ export function isTestingModeEnabled(): boolean {
  *
  * When testing is OFF the path is returned unchanged.
  */
-export function getCollectionPath(collectionPath: string): string {
-  if (!_isTestingMode) return collectionPath;
+export function getCollectionPath(collectionPath: string, testing = _isTestingMode): string {
+  if (!testing) return collectionPath;
   const parts = collectionPath.split("/");
   parts[0] = `zTesting_${parts[0]}`;
   return parts.join("/");
