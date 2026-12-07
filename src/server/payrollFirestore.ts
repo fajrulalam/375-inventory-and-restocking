@@ -11,7 +11,7 @@ type Value = {
 };
 
 export type Fields = Record<string, Value>;
-interface WireDocument { name: string; fields?: Fields }
+interface WireDocument { name: string; fields?: Fields; updateTime?: string }
 export interface PayrollDocument { name: string; id: string; data: Record<string, unknown> }
 type Filter = { fieldFilter: { field: { fieldPath: string }; op: string; value: Value } };
 
@@ -56,9 +56,49 @@ export function fieldFilter(fieldPath: string, op: string, value: Value): Filter
   return { fieldFilter: { field: { fieldPath }, op, value } };
 }
 
+type Precondition = { exists: false } | { updateTime: string };
+
 interface Write {
   update: WireDocument;
   updateMask?: { fieldPaths: string[] };
+  currentDocument?: Precondition;
+}
+
+export class PayrollTransaction {
+  private readonly versions = new Map<string, string | null>();
+
+  record(name: string, updateTime: string | null) {
+    if (this.versions.has(name) && this.versions.get(name) !== updateTime) {
+      throw new PayrollFirestoreError(409, "ABORTED");
+    }
+    this.versions.set(name, updateTime);
+  }
+
+  recordDocument(document: WireDocument) {
+    if (!document.updateTime) throw new Error("Firestore did not return the document version");
+    this.record(document.name, document.updateTime);
+  }
+
+  commitWrites(writes: Write[]) {
+    const remaining = new Map(this.versions);
+    const updates = writes.map((write) => {
+      const version = remaining.get(write.update.name);
+      remaining.delete(write.update.name);
+      return {
+        ...write,
+        currentDocument: write.currentDocument
+          ?? (version === undefined ? undefined : this.precondition(version)),
+      };
+    });
+    const checks = [...remaining].map(([name, version]) => ({
+      verify: name, currentDocument: this.precondition(version),
+    }));
+    return [...updates, ...checks];
+  }
+
+  private precondition(version: string | null): Precondition {
+    return version === null ? { exists: false } : { updateTime: version };
+  }
 }
 
 export class PayrollFirestore {
@@ -99,13 +139,19 @@ export class PayrollFirestore {
     return `${this.root}/${path}/${id}`;
   }
 
-  async get(names: string[], transaction?: string, mask?: string[]) {
-    const response = await this.call<{ found?: WireDocument }[]>("batchGet", {
+  async get(names: string[], transaction?: PayrollTransaction, mask?: string[]) {
+    const response = await this.call<{ found?: WireDocument; missing?: string }[]>("batchGet", {
       documents: names,
-      ...(transaction && { transaction }),
       ...(mask && { mask: { fieldPaths: mask } }),
     });
-    return new Map(response.flatMap(({ found }) => found ? [[found.name, unpackDocument(found)]] : []));
+    return new Map(response.flatMap(({ found, missing }) => {
+      if (found) {
+        transaction?.recordDocument(found);
+        return [[found.name, unpackDocument(found)]];
+      }
+      if (missing) transaction?.record(missing, null);
+      return [];
+    }));
   }
 
   async query(collection: string, options: {
@@ -113,7 +159,7 @@ export class PayrollFirestore {
     order?: string;
     limit?: number;
     select?: string[];
-    transaction?: string;
+    transaction?: PayrollTransaction;
   }) {
     const { filters, order, limit, select, transaction } = options;
     const where = filters?.length === 1 ? filters[0]
@@ -126,9 +172,12 @@ export class PayrollFirestore {
         ...(limit && { limit }),
         ...(select && { select: { fields: select.map((fieldPath) => ({ fieldPath })) } }),
       },
-      ...(transaction && { transaction }),
     });
-    return response.flatMap(({ document }) => document ? [unpackDocument(document)] : []);
+    return response.flatMap(({ document }) => {
+      if (!document) return [];
+      transaction?.recordDocument(document);
+      return [unpackDocument(document)];
+    });
   }
 
   write(name: string, data: object, merge = false): Write {
@@ -138,25 +187,24 @@ export class PayrollFirestore {
     };
   }
 
+  create(name: string, data: object): Write {
+    return { ...this.write(name, data), currentDocument: { exists: false } };
+  }
+
   async transact<T>(
-    operation: (transaction: string) => Promise<{ result: T; writes?: Write[] }>,
+    operation: (transaction: PayrollTransaction) => Promise<{ result: T; writes?: Write[] }>,
   ): Promise<T> {
-    let retryTransaction: string | undefined;
+    // Firebase client credentials support an atomic Commit with document versions,
+    // but are denied by the explicit BeginTransaction endpoint.
     for (let attempt = 0; ; attempt++) {
-      let transaction: string | undefined;
+      const transaction = new PayrollTransaction();
       try {
-        ({ transaction } = await this.call<{ transaction: string }>("beginTransaction", {
-          options: { readWrite: retryTransaction ? { retryTransaction } : {} },
-        }));
         const { result, writes } = await operation(transaction);
-        if (writes?.length) await this.call("commit", { transaction, writes });
-        else await this.call("rollback", { transaction });
+        if (writes?.length) await this.call("commit", { writes: transaction.commitWrites(writes) });
         return result;
       } catch (error) {
-        if (transaction) await this.call("rollback", { transaction }).catch(() => {});
-        if (attempt >= 4 || !(error instanceof PayrollFirestoreError) || error.code !== "ABORTED") throw error;
-        retryTransaction = transaction;
-        // Stagger lock retries so simultaneous submissions do not contend again in sync.
+        if (attempt >= 4 || !(error instanceof PayrollFirestoreError)
+          || !["ABORTED", "FAILED_PRECONDITION", "ALREADY_EXISTS"].includes(error.code ?? "")) throw error;
         const delay = 150 * 2 ** attempt;
         await new Promise((resolve) => setTimeout(resolve, delay + Math.random() * delay));
       }

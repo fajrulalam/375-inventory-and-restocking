@@ -134,3 +134,51 @@ test("a payroll expense on an unreported month-end flows into the next month's c
   assert.equal(closing?.qrisBalance, opening.openingQris);
   assert.equal(closing?.onlineBalance, opening.openingOnline);
 });
+
+test("payroll saves against the Firebase client API and rechecks a stale document version", async (context) => {
+  const priorProject = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = "demo-payroll";
+  context.after(() => {
+    if (priorProject === undefined) delete process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+    else process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = priorProject;
+  });
+
+  const { PayrollFirestore } = await import("../src/server/payrollFirestore");
+  const { writePayroll } = await import("../src/server/weeklyPayroll");
+  const db = new PayrollFirestore("Bearer test-owner", false);
+  const weekName = db.name("PayrollWeeks", FIRST_PAYROLL_WEEK);
+  const salesName = db.name("DailyTransaction", FIRST_PAYROLL_WEEK);
+  const updateTime = "2026-12-07T01:00:00.000001Z";
+  let commitAttempts = 0;
+  context.mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
+    const method = url.split(":").pop();
+    const payload = JSON.parse(String(request.body));
+    assert.equal(payload.transaction, undefined);
+    if (method === "beginTransaction") {
+      return Response.json({ error: { status: "PERMISSION_DENIED" } }, { status: 403 });
+    }
+    if (method === "batchGet") {
+      return Response.json(payload.documents.map((name: string) => name === salesName
+        ? { found: { name, updateTime, fields: { total: { integerValue: "1100000" } } } }
+        : { missing: name }));
+    }
+    if (method === "runQuery") return Response.json([]);
+    assert.equal(method, "commit");
+    assert.equal(payload.writes[0].update.name, weekName);
+    assert.deepEqual(payload.writes[0].currentDocument, { exists: false });
+    assert.deepEqual(payload.writes[0].update.fields.draft.mapValue.fields.idaExtraHours, { integerValue: "2" });
+    assert(payload.writes.some((write: { verify?: string; currentDocument?: { updateTime?: string } }) =>
+      write.verify === salesName && write.currentDocument?.updateTime === updateTime));
+    if (++commitAttempts === 1) {
+      return Response.json({ error: { status: "FAILED_PRECONDITION" } }, { status: 400 });
+    }
+    return Response.json({});
+  });
+
+  const result = await writePayroll(db, FIRST_PAYROLL_WEEK, "test-owner", {
+    action: "save", revision: 0, draft: { ...noExceptions, idaExtraHours: 2 },
+  });
+  assert.equal(result.view.idaExtraHours, 2);
+  assert.equal(result.view.revision, 1);
+  assert.equal(commitAttempts, 2);
+});

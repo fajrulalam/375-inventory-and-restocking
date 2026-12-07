@@ -5,7 +5,7 @@ import {
   payrollExpenseId, workweekDates,
   type AttendanceException, type PayrollDraft, type PayrollSale, type PayrollView,
 } from "../utils/payroll";
-import { fieldFilter, PayrollFirestore } from "./payrollFirestore";
+import { fieldFilter, PayrollFirestore, type PayrollTransaction } from "./payrollFirestore";
 
 const emptyDraft: PayrollDraft = { exceptions: [], zeroSalesDates: [], idaExtraHours: 0 };
 const validEmployees = new Set<string>(PAYROLL_EMPLOYEES.map(({ id }) => id));
@@ -39,7 +39,7 @@ function validAmount(amount: unknown): amount is number {
   return typeof amount === "number" && Number.isSafeInteger(amount) && amount >= 0;
 }
 
-async function readSales(db: PayrollFirestore, weekStart: string, transaction?: string): Promise<PayrollSale[]> {
+async function readSales(db: PayrollFirestore, weekStart: string, transaction?: PayrollTransaction): Promise<PayrollSale[]> {
   const names = workweekDates(weekStart).map((date) => db.name("DailyTransaction", date));
   const documents = await db.get(names, transaction, ["total"]);
   return names.map((name) => {
@@ -52,7 +52,7 @@ async function readSales(db: PayrollFirestore, weekStart: string, transaction?: 
   });
 }
 
-async function findManualExpense(db: PayrollFirestore, weekStart: string, transaction?: string) {
+async function findManualExpense(db: PayrollFirestore, weekStart: string, transaction?: PayrollTransaction) {
   const paymentDate = offsetDate(weekStart, 7);
   const expenses = await db.query("Expenses", {
     filters: [
@@ -154,7 +154,7 @@ export async function writePayroll(
       total: view.total, expenseId, postedBy: ownerUid, postedAt: new Date(), view,
     })];
     if (expenseId) {
-      writes.push(db.write(db.name("Expenses", expenseId), {
+      writes.push(db.create(db.name("Expenses", expenseId), {
         amount: view.total,
         category: PAYROLL_CATEGORY,
         sourceAccount: "cash",
