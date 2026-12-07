@@ -42,6 +42,7 @@ function pack(value: unknown): Value {
   if (typeof value === "string") return { stringValue: value };
   if (typeof value === "boolean") return { booleanValue: value };
   if (typeof value === "number" && Number.isSafeInteger(value)) return { integerValue: String(value) };
+  if (typeof value === "number" && Number.isFinite(value) && !Number.isInteger(value)) return { doubleValue: value };
   if (Array.isArray(value)) return { arrayValue: { values: value.map(pack) } };
   if (value && typeof value === "object") return { mapValue: { fields: packFields(value) } };
   throw new Error("Unsupported payroll document field");

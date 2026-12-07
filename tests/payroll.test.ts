@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildCashflowRows, cashflowClosingsByDate, type DailyFinancialReportData } from "../src/utils/cashflowLedger";
+import { finalizedView, readDraft } from "../src/server/weeklyPayroll";
 import { jakartaDateKey, jakartaMidnight, offsetDate } from "../src/utils/jakartaDates";
 import {
   calculatePayroll, FIRST_PAYROLL_WEEK, PAYROLL_EMPLOYEES, workweekDates,
@@ -10,7 +11,7 @@ import {
 const dates = workweekDates(FIRST_PAYROLL_WEEK);
 const sales: PayrollSale[] = [999_999, 1_000_000, 1_500_000, 0, 1_100_000, 250_000, 0]
   .map((gross, index) => ({ date: dates[index], status: "recorded", gross }));
-const noExceptions: PayrollDraft = { exceptions: [], zeroSalesDates: [] };
+const noExceptions: PayrollDraft = { exceptions: [], zeroSalesDates: [], idaExtraHours: 0 };
 
 test("default attendance earns the extra day and applies the threshold to each POS sales day", () => {
   const result = calculatePayroll(noExceptions, sales);
@@ -20,7 +21,7 @@ test("default attendance earns the extra day and applies the threshold to each P
   assert.equal(result.employees[0].total, 445_000);
 });
 
-test("partial attendance earns just the wage, and an absence removes the wage and extra day", () => {
+test("a partial day earns the wage and counts toward six paid days, with no sales bonus for that day", () => {
   const result = calculatePayroll({
     ...noExceptions,
     exceptions: [
@@ -32,8 +33,55 @@ test("partial attendance earns just the wage, and an absence removes the wage an
   assert.equal(amel.paidDays, 6);
   assert.equal(amel.extraDays, 0);
   assert.equal(amel.wages, 300_000);
-  assert.equal(amel.bonus, 30_000);
-  assert.equal(amel.total, 330_000);
+  assert.equal(amel.bonus, 45_000);
+  assert.equal(amel.total, 345_000);
+});
+
+test("the screenshot week includes the six-day adjustments and Ida's extra hours", () => {
+  const exceptions = PAYROLL_EMPLOYEES
+    .filter(({ id }) => id !== "widya" && id !== "ida")
+    .map(({ id }) => ({ employeeId: id, date: dates[0], status: "absent" as const }));
+  const screenshotSales: PayrollSale[] = dates.map((date, index) => ({
+    date, status: "recorded", gross: index < 6 ? 1_000_000 : 999_999,
+  }));
+  const draft = { ...noExceptions, exceptions };
+  const result = calculatePayroll(draft, screenshotSales);
+  assert.deepEqual(result.employees.map(({ total }) => total), [
+    390_000, 490_000, 390_000, 465_000, 530_000, 490_000,
+  ]);
+  assert.deepEqual(result.employees.map(({ extraDays }) => extraDays), [0, 1, 0, 0.5, 0.5, 1]);
+  assert.equal(result.total, 2_755_000);
+
+  const twoExtraHours = calculatePayroll({ ...draft, idaExtraHours: 2 }, screenshotSales);
+  assert.equal(twoExtraHours.employees.find(({ employeeId }) => employeeId === "ida")?.wages, 430_000);
+  assert.equal(twoExtraHours.total, 2_785_000);
+});
+
+test("five paid days and seven paid days with a partial day earn no weekly adjustment", () => {
+  const employees = calculatePayroll({
+    ...noExceptions,
+    exceptions: [
+      { employeeId: "siti", date: dates[0], status: "absent" },
+      { employeeId: "siti", date: dates[1], status: "absent" },
+      { employeeId: "widya", date: dates[0], status: "partial" },
+      { employeeId: "riyah", date: dates[0], status: "absent" },
+      { employeeId: "riyah", date: dates[1], status: "absent" },
+    ],
+  }, sales).employees;
+  assert(employees.filter(({ employeeId }) => ["siti", "widya", "riyah"].includes(employeeId))
+    .every(({ extraDays, bonus, bonusDays }) => extraDays === 0 && bonus === bonusDays * 15_000));
+});
+
+test("Tambah Jam entries must be whole nonnegative numbers and old payroll data defaults to zero", () => {
+  for (const value of [-1, 1.5, "2", null, Number.NaN, Number.MAX_SAFE_INTEGER, undefined]) {
+    assert.equal(readDraft({ ...noExceptions, idaExtraHours: value }, FIRST_PAYROLL_WEEK), null);
+  }
+  assert.equal(readDraft({ ...noExceptions, idaExtraHours: 2 }, FIRST_PAYROLL_WEEK)?.idaExtraHours, 2);
+  const legacyDraft = { exceptions: [], zeroSalesDates: [] };
+  assert.deepEqual(readDraft(legacyDraft, FIRST_PAYROLL_WEEK, true), noExceptions);
+  const finalized = finalizedView({ status: "finalized", view: { ...legacyDraft, total: 2_660_000 } });
+  assert.equal(finalized?.idaExtraHours, 0);
+  assert.equal(finalized?.total, 2_660_000);
 });
 
 test("only a missing full-attendance day needs confirmation, and invalid totals remain visible", () => {
@@ -49,7 +97,7 @@ test("only a missing full-attendance day needs confirmation, and invalid totals 
 
   const exceptions = PAYROLL_EMPLOYEES.flatMap(({ id }) => dates.map((date) =>
     ({ employeeId: id, date, status: "absent" as const })));
-  const allAbsent = calculatePayroll({ exceptions, zeroSalesDates: [] }, data);
+  const allAbsent = calculatePayroll({ ...noExceptions, exceptions }, data);
   assert.equal(allAbsent.total, 0);
   assert.deepEqual(allAbsent.requiresZeroConfirmation, []);
 });

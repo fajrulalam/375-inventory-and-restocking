@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
 import { jakartaDateKey, offsetDate } from "@/utils/jakartaDates";
 import {
-  attendanceKey, calculatePayroll, FIRST_PAYROLL_WEEK, weekStartFor,
+  attendanceKey, calculatePayroll, FIRST_PAYROLL_WEEK, IDA_EXTRA_HOUR_RATE, isIdaExtraHours, MAX_IDA_EXTRA_HOURS, weekStartFor,
   type Attendance, type AttendanceException, type PayrollDraft, type PayrollView,
 } from "@/utils/payroll";
 import { requestPayroll, type PayrollReply } from "@/utils/payrollClient";
@@ -12,6 +12,7 @@ import { requestPayroll, type PayrollReply } from "@/utils/payrollClient";
 const idr = new Intl.NumberFormat("id-ID", {
   style: "currency", currency: "IDR", maximumFractionDigits: 0,
 });
+const number = new Intl.NumberFormat("id-ID");
 const shortDate = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", timeZone: "UTC" });
 const dayLabel = new Intl.DateTimeFormat("id-ID", { weekday: "short", timeZone: "UTC" });
 const attendanceLabels: Record<Attendance, string> = {
@@ -31,7 +32,7 @@ function formatDay(date: string) {
 }
 
 function toDraft(view: PayrollView): PayrollDraft {
-  return { exceptions: view.exceptions, zeroSalesDates: view.zeroSalesDates };
+  return { exceptions: view.exceptions, zeroSalesDates: view.zeroSalesDates, idaExtraHours: view.idaExtraHours };
 }
 
 function getDefaultWeek(testing: boolean) {
@@ -52,7 +53,7 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const [week, setWeek] = useState(() => initialWeek ?? getDefaultWeek(testing));
   const [view, setView] = useState<PayrollView | null>(null);
-  const [draft, setDraft] = useState<PayrollDraft>({ exceptions: [], zeroSalesDates: [] });
+  const [draft, setDraft] = useState<PayrollDraft>({ exceptions: [], zeroSalesDates: [], idaExtraHours: 0 });
   const [pending, setPending] = useState<"save" | "post" | "sync" | null>(null);
   const [message, setMessage] = useState("");
   const [notice, setNotice] = useState("");
@@ -100,7 +101,7 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
 
   function close() {
     if (working) return;
-    if (dirty && !window.confirm("Buang perubahan kehadiran yang belum disimpan?")) return;
+    if (dirty && !window.confirm("Buang perubahan gaji yang belum disimpan?")) return;
     onClose();
   }
 
@@ -125,6 +126,14 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
         attendanceKey(first.employeeId, first.date).localeCompare(attendanceKey(second.employeeId, second.date)));
       return { ...previous, exceptions };
     });
+  }
+
+  function changeIdaExtraHours(hours: number) {
+    if (!isIdaExtraHours(hours)) return;
+    setReview(false);
+    setMessage("");
+    setNotice("");
+    setDraft((previous) => ({ ...previous, idaExtraHours: hours }));
   }
 
   function confirmZero(date: string) {
@@ -173,10 +182,10 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
     setNotice("");
     try {
       const reply = await requestPayroll(user, testing, { action: "save", weekStart: week, revision: visibleView.revision, draft });
-      if (applyReply(reply)) setNotice("Kehadiran tersimpan.");
-      else if (!reply.view) setMessage("Kehadiran gagal disimpan.");
+      if (applyReply(reply)) setNotice("Perubahan gaji tersimpan.");
+      else if (!reply.view) setMessage("Perubahan gaji gagal disimpan.");
     } catch {
-      setMessage("Kehadiran gagal disimpan.");
+      setMessage("Perubahan gaji gagal disimpan.");
     } finally {
       setPending(null);
     }
@@ -334,6 +343,30 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
                 ))}
               </fieldset>
             )}
+            {(!finalized || draft.idaExtraHours > 0) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 px-3 py-2.5 text-sm">
+                <div>
+                  <label htmlFor={finalized ? undefined : "ida-extra-hours"} className="font-semibold">
+                    Tambah Jam Ida
+                  </label>
+                  <p id="ida-extra-hour-rate" className="text-xs text-gray-600">{idr.format(IDA_EXTRA_HOUR_RATE)} per jam</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  {finalized ? (
+                    <span className="tabular-nums">{number.format(draft.idaExtraHours)} jam</span>
+                  ) : (
+                    <input id="ida-extra-hours" type="number" inputMode="numeric" min={0} max={MAX_IDA_EXTRA_HOURS}
+                      step={1} placeholder="0" value={draft.idaExtraHours || ""} disabled={working}
+                      aria-describedby="ida-extra-hour-rate" className="w-20 rounded-lg border border-gray-300 px-2 py-1.5 text-right tabular-nums"
+                      onChange={({ currentTarget }) => {
+                        if (!currentTarget.validity.badInput) changeIdaExtraHours(currentTarget.value === "" ? 0 : currentTarget.valueAsNumber);
+                      }} />
+                  )}
+                  <output htmlFor={finalized ? undefined : "ida-extra-hours"} aria-label="Gaji tambahan Ida"
+                    className="font-semibold tabular-nums">{idr.format(draft.idaExtraHours * IDA_EXTRA_HOUR_RATE)}</output>
+                </div>
+              </div>
+            )}
             <div className="overflow-x-auto rounded-xl border border-gray-200">
               <table className="w-full min-w-[19rem] text-xs sm:text-sm">
                 <thead className="bg-gray-50 text-gray-700">
@@ -347,7 +380,9 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {calculation.employees.map((employee) => {
-                    const days = employee.extraDays > 0 ? `${employee.paidDays} + 1` : employee.paidDays;
+                    const days = employee.extraDays === 1
+                      ? `${employee.paidDays} + 1`
+                      : number.format(employee.paidDays + employee.extraDays);
                     return (
                       <tr key={employee.employeeId}>
                         <th scope="row" className="whitespace-nowrap p-2 text-left sm:p-3">
@@ -384,7 +419,7 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
                 {dirty && <button type="button" className={button} disabled={working}
                   onClick={() => { setDraft(toDraft(visibleView)); setReview(false); }}>Buang perubahan</button>}
                 <button type="button" className={button} disabled={!dirty || working}
-                  onClick={() => void save()}>{pending === "save" ? "Menyimpan…" : "Simpan kehadiran"}</button>
+                  onClick={() => void save()}>{pending === "save" ? "Menyimpan…" : "Simpan perubahan"}</button>
                 {!review && <button type="button" className={primary}
                   disabled={!visibleView.canPost || dirty || working || uncertain}
                   onClick={() => setReview(true)}>{pending === "post" ? "Mencatat…" : "Tinjau pembayaran"}</button>}

@@ -5,15 +5,25 @@ export const PAYROLL_CATEGORY = "Gaji Mingguan";
 export const PAYROLL_CANTEEN = "canteen375_plazaUnipdu";
 export const PAYROLL_BONUS_THRESHOLD = 1_000_000;
 export const PAYROLL_DAILY_BONUS = 15_000;
+export const IDA_EXTRA_HOUR_RATE = 15_000;
 
 export const PAYROLL_EMPLOYEES = [
-  { id: "amel", name: "Amel", dailyWage: 50_000 },
-  { id: "widya", name: "Widya", dailyWage: 50_000 },
-  { id: "riyah", name: "Riyah", dailyWage: 50_000 },
-  { id: "siti", name: "Siti", dailyWage: 60_000 },
-  { id: "mak-ul", name: "Mak Ul", dailyWage: 70_000 },
+  { id: "amel", name: "Amel", dailyWage: 50_000, sixDayBonus: 15_000 },
+  { id: "widya", name: "Widya", dailyWage: 50_000, sixDayBonus: 15_000 },
+  { id: "riyah", name: "Riyah", dailyWage: 50_000, sixDayBonus: 15_000 },
+  { id: "siti", name: "Siti", dailyWage: 60_000, sixDayExtraDays: 0.5 },
+  { id: "mak-ul", name: "Mak Ul", dailyWage: 70_000, sixDayExtraDays: 0.5 },
   { id: "ida", name: "Ida", dailyWage: 50_000 },
 ] as const;
+
+const maxAttendancePay = PAYROLL_EMPLOYEES.reduce(
+  (sum, employee) => sum + 8 * employee.dailyWage + 7 * PAYROLL_DAILY_BONUS, 0,
+);
+export const MAX_IDA_EXTRA_HOURS = Math.floor((Number.MAX_SAFE_INTEGER - maxAttendancePay) / IDA_EXTRA_HOUR_RATE);
+
+export function isIdaExtraHours(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_IDA_EXTRA_HOURS;
+}
 
 type EmployeeId = typeof PAYROLL_EMPLOYEES[number]["id"];
 export type Attendance = "full" | "partial" | "absent";
@@ -31,6 +41,7 @@ export type PayrollSale =
 export interface PayrollDraft {
   exceptions: AttendanceException[];
   zeroSalesDates: string[];
+  idaExtraHours: number;
 }
 
 export interface EmployeePay {
@@ -98,7 +109,8 @@ export function calculatePayroll(draft: PayrollDraft, sales: PayrollSale[]): Pay
     && PAYROLL_EMPLOYEES.some(({ id }) => !attendance.has(attendanceKey(id, sale.date))),
   ).map(({ date }) => date);
 
-  const employees = PAYROLL_EMPLOYEES.map(({ id, name, dailyWage }) => {
+  const employees = PAYROLL_EMPLOYEES.map((employee) => {
+    const { id, name, dailyWage } = employee;
     let fullDays = 0;
     let paidDays = 0;
     let bonusDays = 0;
@@ -110,9 +122,12 @@ export function calculatePayroll(draft: PayrollDraft, sales: PayrollSale[]): Pay
         if (sale.status === "recorded" && sale.gross >= PAYROLL_BONUS_THRESHOLD) bonusDays++;
       }
     }
-    const extraDays = fullDays === 7 ? 1 : 0;
-    const wages = (paidDays + extraDays) * dailyWage;
-    const bonus = bonusDays * PAYROLL_DAILY_BONUS;
+    const sixDayExtra = paidDays === 6 && "sixDayExtraDays" in employee ? employee.sixDayExtraDays : 0;
+    const sixDayBonus = paidDays === 6 && "sixDayBonus" in employee ? employee.sixDayBonus : 0;
+    const extraDays = fullDays === 7 ? 1 : sixDayExtra;
+    const extraHourPay = id === "ida" ? draft.idaExtraHours * IDA_EXTRA_HOUR_RATE : 0;
+    const wages = (paidDays + extraDays) * dailyWage + extraHourPay;
+    const bonus = bonusDays * PAYROLL_DAILY_BONUS + sixDayBonus;
     return { employeeId: id, name, dailyWage, fullDays, paidDays, extraDays, bonusDays, wages, bonus, total: wages + bonus };
   });
 
