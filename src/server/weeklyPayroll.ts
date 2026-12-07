@@ -1,20 +1,22 @@
 import { createHash } from "node:crypto";
 import { jakartaDateKey, jakartaMidnight, offsetDate } from "../utils/jakartaDates";
 import {
-  attendanceKey, calculatePayroll, isIdaExtraHours, PAYROLL_CANTEEN, PAYROLL_CATEGORY, PAYROLL_EMPLOYEES,
+  attendanceKey, calculatePayroll, isPayrollExtraHours, PAYROLL_CANTEEN, PAYROLL_CATEGORY, PAYROLL_EMPLOYEES,
   payrollExpenseId, workweekDates,
   type AttendanceException, type PayrollDraft, type PayrollSale, type PayrollView,
 } from "../utils/payroll";
 import { fieldFilter, PayrollFirestore, type PayrollTransaction } from "./payrollFirestore";
 
-const emptyDraft: PayrollDraft = { exceptions: [], zeroSalesDates: [], idaExtraHours: 0 };
+const emptyDraft: PayrollDraft = { exceptions: [], zeroSalesDates: [], idaExtraHours: 0, sitiExtraHours: 0 };
 const validEmployees = new Set<string>(PAYROLL_EMPLOYEES.map(({ id }) => id));
 
 export function readDraft(input: unknown, weekStart: string, allowLegacy = false): PayrollDraft | null {
   if (!input || typeof input !== "object") return null;
-  const { exceptions, zeroSalesDates, idaExtraHours: rawHours } = input as Record<string, unknown>;
-  const idaExtraHours = allowLegacy && rawHours === undefined ? 0 : rawHours;
-  if (!isIdaExtraHours(idaExtraHours)) return null;
+  const { exceptions, zeroSalesDates, idaExtraHours: rawIdaHours, sitiExtraHours: rawSitiHours } =
+    input as Record<string, unknown>;
+  const idaExtraHours = allowLegacy && rawIdaHours === undefined ? 0 : rawIdaHours;
+  const sitiExtraHours = allowLegacy && rawSitiHours === undefined ? 0 : rawSitiHours;
+  if (!isPayrollExtraHours(idaExtraHours) || !isPayrollExtraHours(sitiExtraHours)) return null;
   if (!Array.isArray(exceptions) || exceptions.length > 42
       || !Array.isArray(zeroSalesDates) || zeroSalesDates.length > 7) return null;
   const weekDates = new Set(workweekDates(weekStart));
@@ -32,7 +34,7 @@ export function readDraft(input: unknown, weekStart: string, allowLegacy = false
   if (!zeroSalesDates.every((date) => weekDates.has(date))) return null;
   validated.sort((left, right) =>
     attendanceKey(left.employeeId, left.date).localeCompare(attendanceKey(right.employeeId, right.date)));
-  return { exceptions: validated, zeroSalesDates: [...new Set<string>(zeroSalesDates)].sort(), idaExtraHours };
+  return { exceptions: validated, zeroSalesDates: [...new Set<string>(zeroSalesDates)].sort(), idaExtraHours, sitiExtraHours };
 }
 
 function validAmount(amount: unknown): amount is number {
@@ -90,7 +92,12 @@ function buildDraftView(
 function finalizedView(data: Record<string, unknown> | undefined): PayrollView | null {
   if (data?.status !== "finalized") return null;
   const view = data.view as PayrollView;
-  return { ...view, idaExtraHours: view.idaExtraHours ?? 0, balanceSyncPending: data.balanceSyncPending === true };
+  return {
+    ...view,
+    idaExtraHours: view.idaExtraHours ?? 0,
+    sitiExtraHours: view.sitiExtraHours ?? 0,
+    balanceSyncPending: data.balanceSyncPending === true,
+  };
 }
 
 function storedDraft(data: Record<string, unknown> | undefined, weekStart: string) {

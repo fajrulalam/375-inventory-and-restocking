@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
 import { jakartaDateKey, offsetDate } from "@/utils/jakartaDates";
 import {
-  attendanceKey, calculatePayroll, FIRST_PAYROLL_WEEK, IDA_EXTRA_HOUR_RATE, isIdaExtraHours, MAX_IDA_EXTRA_HOURS, weekStartFor,
+  attendanceKey, calculatePayroll, FIRST_PAYROLL_WEEK, isPayrollExtraHours, MAX_EXTRA_HOURS, PAYROLL_EXTRA_HOURS, weekStartFor,
+  type ExtraHoursField,
   type Attendance, type AttendanceException, type PayrollDraft, type PayrollView,
 } from "@/utils/payroll";
 import { requestPayroll, type PayrollReply } from "@/utils/payrollClient";
@@ -32,7 +33,12 @@ function formatDay(date: string) {
 }
 
 function toDraft(view: PayrollView): PayrollDraft {
-  return { exceptions: view.exceptions, zeroSalesDates: view.zeroSalesDates, idaExtraHours: view.idaExtraHours };
+  return {
+    exceptions: view.exceptions,
+    zeroSalesDates: view.zeroSalesDates,
+    idaExtraHours: view.idaExtraHours,
+    sitiExtraHours: view.sitiExtraHours,
+  };
 }
 
 function getDefaultWeek(testing: boolean) {
@@ -53,7 +59,7 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const [week, setWeek] = useState(() => initialWeek ?? getDefaultWeek(testing));
   const [view, setView] = useState<PayrollView | null>(null);
-  const [draft, setDraft] = useState<PayrollDraft>({ exceptions: [], zeroSalesDates: [], idaExtraHours: 0 });
+  const [draft, setDraft] = useState<PayrollDraft>({ exceptions: [], zeroSalesDates: [], idaExtraHours: 0, sitiExtraHours: 0 });
   const [pending, setPending] = useState<"save" | "post" | "sync" | null>(null);
   const [message, setMessage] = useState("");
   const [notice, setNotice] = useState("");
@@ -128,12 +134,12 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
     });
   }
 
-  function changeIdaExtraHours(hours: number) {
-    if (!isIdaExtraHours(hours)) return;
+  function changeExtraHours(field: ExtraHoursField, hours: number) {
+    if (!isPayrollExtraHours(hours)) return;
     setReview(false);
     setMessage("");
     setNotice("");
-    setDraft((previous) => ({ ...previous, idaExtraHours: hours }));
+    setDraft((previous) => ({ ...previous, [field]: hours }));
   }
 
   function confirmZero(date: string) {
@@ -343,30 +349,36 @@ export default function WeeklyPayroll({ user, testing, initialWeek, onClose, onS
                 ))}
               </fieldset>
             )}
-            {(!finalized || draft.idaExtraHours > 0) && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 px-3 py-2.5 text-sm">
-                <div>
-                  <label htmlFor={finalized ? undefined : "ida-extra-hours"} className="font-semibold">
-                    Tambah Jam Ida
-                  </label>
-                  <p id="ida-extra-hour-rate" className="text-xs text-gray-600">{idr.format(IDA_EXTRA_HOUR_RATE)} per jam</p>
+            {PAYROLL_EXTRA_HOURS.map(({ field, name, rate }) => {
+              const hours = draft[field];
+              if (finalized && hours === 0) return null;
+              return (
+                <div key={field} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 px-3 py-2.5 text-sm">
+                  <div>
+                    {finalized ? <p className="font-semibold">Tambah Jam {name}</p> : (
+                      <label htmlFor={field} className="font-semibold">Tambah Jam {name}</label>
+                    )}
+                    <p id={`${field}-rate`} className="text-xs text-gray-600">{idr.format(rate)} per jam</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {finalized ? (
+                      <span className="tabular-nums">{number.format(hours)} jam</span>
+                    ) : (
+                      <input id={field} type="number" inputMode="numeric" min={0} max={MAX_EXTRA_HOURS}
+                        step={1} placeholder="0" value={hours || ""} disabled={working}
+                        aria-describedby={`${field}-rate`} className="w-20 rounded-lg border border-gray-300 px-2 py-1.5 text-right tabular-nums"
+                        onChange={({ currentTarget }) => {
+                          if (!currentTarget.validity.badInput) {
+                            changeExtraHours(field, currentTarget.value === "" ? 0 : currentTarget.valueAsNumber);
+                          }
+                        }} />
+                    )}
+                    <output htmlFor={finalized ? undefined : field} aria-label={`Nilai Tambah Jam ${name}`}
+                      className="font-semibold tabular-nums">{idr.format(hours * rate)}</output>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  {finalized ? (
-                    <span className="tabular-nums">{number.format(draft.idaExtraHours)} jam</span>
-                  ) : (
-                    <input id="ida-extra-hours" type="number" inputMode="numeric" min={0} max={MAX_IDA_EXTRA_HOURS}
-                      step={1} placeholder="0" value={draft.idaExtraHours || ""} disabled={working}
-                      aria-describedby="ida-extra-hour-rate" className="w-20 rounded-lg border border-gray-300 px-2 py-1.5 text-right tabular-nums"
-                      onChange={({ currentTarget }) => {
-                        if (!currentTarget.validity.badInput) changeIdaExtraHours(currentTarget.value === "" ? 0 : currentTarget.valueAsNumber);
-                      }} />
-                  )}
-                  <output htmlFor={finalized ? undefined : "ida-extra-hours"} aria-label="Gaji tambahan Ida"
-                    className="font-semibold tabular-nums">{idr.format(draft.idaExtraHours * IDA_EXTRA_HOUR_RATE)}</output>
-                </div>
-              </div>
-            )}
+              );
+            })}
             <div className="overflow-x-auto rounded-xl border border-gray-200">
               <table className="w-full min-w-[19rem] text-xs sm:text-sm">
                 <thead className="bg-gray-50 text-gray-700">

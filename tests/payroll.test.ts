@@ -11,7 +11,7 @@ import {
 const dates = workweekDates(FIRST_PAYROLL_WEEK);
 const sales: PayrollSale[] = [999_999, 1_000_000, 1_500_000, 0, 1_100_000, 250_000, 0]
   .map((gross, index) => ({ date: dates[index], status: "recorded", gross }));
-const noExceptions: PayrollDraft = { exceptions: [], zeroSalesDates: [], idaExtraHours: 0 };
+const noExceptions: PayrollDraft = { exceptions: [], zeroSalesDates: [], idaExtraHours: 0, sitiExtraHours: 0 };
 
 test("default attendance earns the extra day and applies the threshold to each POS sales day", () => {
   const result = calculatePayroll(noExceptions, sales);
@@ -57,6 +57,26 @@ test("the screenshot week includes the six-day adjustments and Ida's extra hours
   assert.equal(twoExtraHours.total, 2_785_000);
 });
 
+test("Siti's extra hours are added to her bonuses alongside the six-day wage adjustment", () => {
+  const draft: PayrollDraft = {
+    ...noExceptions,
+    exceptions: [{ employeeId: "siti", date: dates[0], status: "absent" }],
+    idaExtraHours: 2,
+  };
+  const baseline = calculatePayroll(draft, sales);
+  const changed = calculatePayroll({ ...draft, sitiExtraHours: 2 }, sales);
+  const before = baseline.employees.find(({ employeeId }) => employeeId === "siti")!;
+  const after = changed.employees.find(({ employeeId }) => employeeId === "siti")!;
+  assert.equal(after.extraDays, 0.5);
+  assert.equal(after.wages, before.wages);
+  assert.equal(after.bonus, before.bonus + 80_000);
+  assert.equal(changed.total, baseline.total + 80_000);
+  assert.deepEqual(
+    changed.employees.find(({ employeeId }) => employeeId === "ida"),
+    baseline.employees.find(({ employeeId }) => employeeId === "ida"),
+  );
+});
+
 test("five paid days and seven paid days with a partial day earn no weekly adjustment", () => {
   const employees = calculatePayroll({
     ...noExceptions,
@@ -75,12 +95,18 @@ test("five paid days and seven paid days with a partial day earn no weekly adjus
 test("Tambah Jam entries must be whole nonnegative numbers and old payroll data defaults to zero", () => {
   for (const value of [-1, 1.5, "2", null, Number.NaN, Number.MAX_SAFE_INTEGER, undefined]) {
     assert.equal(readDraft({ ...noExceptions, idaExtraHours: value }, FIRST_PAYROLL_WEEK), null);
+    assert.equal(readDraft({ ...noExceptions, sitiExtraHours: value }, FIRST_PAYROLL_WEEK), null);
   }
   assert.equal(readDraft({ ...noExceptions, idaExtraHours: 2 }, FIRST_PAYROLL_WEEK)?.idaExtraHours, 2);
   const legacyDraft = { exceptions: [], zeroSalesDates: [] };
   assert.deepEqual(readDraft(legacyDraft, FIRST_PAYROLL_WEEK, true), noExceptions);
+  assert.deepEqual(
+    readDraft({ ...legacyDraft, idaExtraHours: 2 }, FIRST_PAYROLL_WEEK, true),
+    { ...noExceptions, idaExtraHours: 2 },
+  );
   const finalized = finalizedView({ status: "finalized", view: { ...legacyDraft, total: 2_660_000 } });
   assert.equal(finalized?.idaExtraHours, 0);
+  assert.equal(finalized?.sitiExtraHours, 0);
   assert.equal(finalized?.total, 2_660_000);
 });
 
@@ -167,6 +193,7 @@ test("payroll saves against the Firebase client API and rechecks a stale documen
     assert.equal(payload.writes[0].update.name, weekName);
     assert.deepEqual(payload.writes[0].currentDocument, { exists: false });
     assert.deepEqual(payload.writes[0].update.fields.draft.mapValue.fields.idaExtraHours, { integerValue: "2" });
+    assert.deepEqual(payload.writes[0].update.fields.draft.mapValue.fields.sitiExtraHours, { integerValue: "1" });
     assert(payload.writes.some((write: { verify?: string; currentDocument?: { updateTime?: string } }) =>
       write.verify === salesName && write.currentDocument?.updateTime === updateTime));
     if (++commitAttempts === 1) {
@@ -176,9 +203,10 @@ test("payroll saves against the Firebase client API and rechecks a stale documen
   });
 
   const result = await writePayroll(db, FIRST_PAYROLL_WEEK, "test-owner", {
-    action: "save", revision: 0, draft: { ...noExceptions, idaExtraHours: 2 },
+    action: "save", revision: 0, draft: { ...noExceptions, idaExtraHours: 2, sitiExtraHours: 1 },
   });
   assert.equal(result.view.idaExtraHours, 2);
+  assert.equal(result.view.sitiExtraHours, 1);
   assert.equal(result.view.revision, 1);
   assert.equal(commitAttempts, 2);
 });
